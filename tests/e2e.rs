@@ -2181,6 +2181,33 @@ fn test_typedef() {
 
 #[rustfmt::skip]
 #[test]
+fn test_typeof() {
+    let mut f = Fixture::new();
+    f.line("static int typeof_param(typeof(\"foo\") *p) { return sizeof(*p); }");
+    f.main();
+
+    f.assert(3, "({ typeof(int) x=3; x; })");
+    f.assert(3, "({ typeof(1) x=3; x; })");
+    f.assert(4, "({ int x; typeof(x) y; sizeof(y); })");
+    f.assert(8, "({ int x; typeof(&x) y; sizeof(y); })");
+    f.assert(4, "({ typeof(\"foo\") x; sizeof(x); })");
+    f.assert(12, "sizeof(typeof(struct { int a,b,c; }))");
+
+    f.assert(3, "({ __typeof__(1) x=3; x; })");
+    f.assert(3, "({ typeof(typeof(1)) x=3; x; })");
+    f.assert(3, "({ typeof((int)1) x=3; x; })");
+    f.assert(3, "({ int x=0; typeof(x++) y=3; x+y; })");
+    f.assert(8, "({ typeof(void) *p=0; sizeof(p); })");
+    f.assert(4, "sizeof((typeof(\"foo\")){ 'b', 'a', 'r', 0 })");
+    f.assert(0, "strcmp((typeof(\"foo\")){ 'b', 'a', 'r', 0 }, \"bar\")");
+    f.assert(4, "({ typeof(\"foo\") s = \"bar\"; typeof_param(&s); })");
+
+    f.finish();
+    f.run("typeof");
+}
+
+#[rustfmt::skip]
+#[test]
 fn test_unicode() {
     let mut f = Fixture::new();
     f.line("int π = 3;");

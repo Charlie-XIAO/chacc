@@ -344,6 +344,7 @@ impl<'a> Parser<'a> {
         let saved_functions_len = self.functions.len();
         let saved_globals_len = self.globals.len();
         let saved_scope_depth = self.scopes.len();
+        let saved_next_unique_label = self.next_unique_label;
 
         #[cfg(debug_assertions)]
         let (saved_active_function, saved_active_brk_label, saved_active_cont_label) = (
@@ -400,6 +401,7 @@ impl<'a> Parser<'a> {
         self.functions.truncate(saved_functions_len);
         self.globals.truncate(saved_globals_len);
         self.scopes.truncate(saved_scope_depth);
+        self.next_unique_label = saved_next_unique_label;
 
         #[cfg(debug_assertions)]
         {
@@ -447,6 +449,7 @@ impl<'a> Parser<'a> {
     ///   | <struct-or-union-decl>
     ///   | <typedef-name>
     ///   | <enum-specifier>
+    ///   | "typeof" <typeof-specifier>
     /// ```
     ///
     /// As per C language specification, type specifiers are order-insensitive,
@@ -568,6 +571,12 @@ impl<'a> Parser<'a> {
                     None if signed.is_none() => {
                         spec = Some(TypeSpec::Other(self.parse_enum_specifier()?));
                         declares_tag = true;
+                    },
+                    _ => bail_multiple_types!(),
+                },
+                Keyword::Typeof => match spec {
+                    None if signed.is_none() => {
+                        spec = Some(TypeSpec::Other(self.parse_typeof_specifier()?));
                     },
                     _ => bail_multiple_types!(),
                 },
@@ -1247,6 +1256,24 @@ impl<'a> Parser<'a> {
         if let Some(tag) = tag {
             self.push_scope_tag(tag, ty);
         }
+        Ok(ty)
+    }
+
+    /// ```bnf
+    /// <typeof-specifier> ::= "(" (<typename> | <expr>) ")"
+    /// ```
+    fn parse_typeof_specifier(&mut self) -> Result<Type> {
+        self.skip_punct("(")?;
+
+        let ty = if self.at_typename() {
+            self.parse_typename()?
+        } else {
+            let mut expr = self.parse_expr()?;
+            self.infer_type(&mut expr)?;
+            expr.expect_ty()
+        };
+
+        self.skip_punct(")")?;
         Ok(ty)
     }
 
@@ -3285,8 +3312,6 @@ impl<'a> Parser<'a> {
 
     /// Create a new local variable.
     fn create_local(&mut self, name: impl Into<SmolStr>, ty: Type, align: Option<u64>) -> usize {
-        self.disallow_speculation();
-
         let name = name.into();
         self.locals.push(LocalVar {
             _name: name.clone(),
@@ -3328,8 +3353,6 @@ impl<'a> Parser<'a> {
         storage: GlobalStorage,
         is_static: bool,
     ) -> usize {
-        self.disallow_speculation();
-
         let name = name.into();
         self.globals.push(GlobalVar {
             name: name.clone(),

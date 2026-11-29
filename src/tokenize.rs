@@ -60,6 +60,7 @@ pub enum Keyword {
     Alignof,
     #[strum(serialize = "_Alignas")]
     Alignas,
+    Typeof,
 }
 
 /// A decoded escape sequence.
@@ -251,6 +252,7 @@ impl Token {
                     | Keyword::Restrict
                     | Keyword::Noreturn
                     | Keyword::Alignas
+                    | Keyword::Typeof
             )
         )
     }
