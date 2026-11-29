@@ -193,8 +193,8 @@ struct Macro {
     ///
     /// The macro is object-like if this is `None`.
     params: Option<Rc<[SmolStr]>>,
-    /// Whether a function-like macro is variadic.
-    is_variadic: bool,
+    /// The variadic parameter name, if this macro is variadic.
+    va_param: Option<SmolStr>,
     /// A [`MacroHandler`], if applicable.
     ///
     /// If this is given, the other fields are ignored and the macro is expanded
@@ -213,7 +213,7 @@ impl Macro {
         Self {
             body,
             params: None,
-            is_variadic: false,
+            va_param: None,
             handler: None,
         }
     }
@@ -223,19 +223,40 @@ impl Macro {
         Self {
             body: Vec::new(),
             params: None,
-            is_variadic: false,
+            va_param: None,
             handler: Some(handler),
         }
     }
 }
 
+/// Variadic argument of a function-like macro invocation.
+#[derive(Debug)]
+struct VariadicArg {
+    name: SmolStr,
+    tokens: Vec<PreToken>,
+    /// Whether the variadic argument was omitted at the call site.
+    omitted: bool,
+}
+
 /// Arguments of a function-like macro invocation.
 #[derive(Debug, Default)]
 struct MacroArgs {
-    /// The mapping from parameter names to argument tokens.
+    /// Fixed parameter arguments.
     map: FxHashMap<SmolStr, Vec<PreToken>>,
-    /// Whether the variadic argument was omitted at the call site.
-    va_omitted: bool,
+    /// The variadic argument, if this macro is variadic.
+    va_arg: Option<VariadicArg>,
+}
+
+impl MacroArgs {
+    /// Look up the argument tokens for the given parameter name.
+    fn get(&self, name: &str) -> Option<&[PreToken]> {
+        if let Some(va_arg) = &self.va_arg
+            && va_arg.name == name
+        {
+            return Some(&va_arg.tokens);
+        }
+        self.map.get(name).map(Vec::as_slice)
+    }
 }
 
 /// Helper struct for macro expansion utilities.
@@ -366,6 +387,7 @@ impl<'a> MacroExpander<'a> {
         span: SourceSpan,
         iter: &mut impl Iterator<Item = PreToken>,
         args: &MacroArgs,
+        va_args: &[PreToken],
     ) -> Result<Vec<PreToken>> {
         let mut inner = Vec::new();
         let mut depth = 0;
@@ -393,8 +415,7 @@ impl<'a> MacroExpander<'a> {
             return Err(self.source_map.error(span, "unterminated __VA_OPT__"));
         }
 
-        let va_args = &args.map["__VA_ARGS__"];
-        if va_args.is_empty() || self.expand_all(va_args.clone())?.is_empty() {
+        if va_args.is_empty() || self.expand_all(va_args.to_vec())?.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -428,15 +449,15 @@ impl<'a> MacroExpander<'a> {
         };
 
         let mut tokens = if name == "__VA_OPT__"
-            && args.map.contains_key("__VA_ARGS__")
+            && let Some(va_arg) = &args.va_arg
             && iter.next_if(|tok| tok.is_punct("(")).is_some()
         {
-            self.expand_va_opt(token.span, iter, args)?
-        } else if let Some(arg) = args.map.get(name) {
+            self.expand_va_opt(token.span, iter, args, &va_arg.tokens)?
+        } else if let Some(arg) = args.get(name) {
             if arg.is_empty() || !expand_arg {
-                arg.clone()
+                arg.to_vec()
             } else {
-                self.expand_all(arg.clone())?
+                self.expand_all(arg.to_vec())?
             }
         } else {
             return Ok(vec![token]);
@@ -470,7 +491,7 @@ impl<'a> MacroExpander<'a> {
                         .source_map
                         .error(token.span, "'#' is not followed by a macro parameter"));
                 };
-                let Some(arg) = next.as_ident().and_then(|name| args.map.get(&name)) else {
+                let Some(arg) = next.as_ident().and_then(|name| args.get(&name)) else {
                     return Err(self
                         .source_map
                         .error(next.span, "'#' is not followed by a macro parameter"));
@@ -502,15 +523,15 @@ impl<'a> MacroExpander<'a> {
                 };
 
                 // [GNU] https://gcc.gnu.org/onlinedocs/gcc/Variadic-Macros.html
-                // ", ## __VA_ARGS__" drops the comma if "__VA_ARGS__" was
-                // omitted, otherwise keeps the comma and substitutes
-                // "__VA_ARGS__" without pasting
+                // ", ## __VA_ARGS__" (or ", ## <va_param>") drops the comma if
+                // the variadic argument was omitted, otherwise keeps the comma
+                // and substitutes it without pasting
                 if let Some(args) = args
                     && current.back().is_some_and(|tok| tok.is_punct(","))
-                    && next.as_ident().as_deref() == Some("__VA_ARGS__")
-                    && args.map.contains_key("__VA_ARGS__")
+                    && let Some(va_arg) = &args.va_arg
+                    && next.as_ident().as_deref() == Some(va_arg.name.as_str())
                 {
-                    if args.va_omitted {
+                    if va_arg.omitted {
                         current.pop_back();
                     } else {
                         let has_pending_paste = iter.peek().is_some_and(|tok| tok.is_punct("##"));
@@ -577,7 +598,7 @@ impl<'a> MacroExpander<'a> {
         let Some(Macro {
             mut body,
             params,
-            is_variadic,
+            va_param,
             handler,
         }) = self.macros.get(&name).cloned()
         else {
@@ -616,18 +637,24 @@ impl<'a> MacroExpander<'a> {
                 args.map.insert(param.clone(), arg);
             }
 
-            if is_variadic {
+            if let Some(va_param) = va_param {
                 if input.current().is_punct(")") {
-                    args.map.insert("__VA_ARGS__".into(), Vec::new());
-                    args.va_omitted = true;
+                    args.va_arg = Some(VariadicArg {
+                        name: va_param,
+                        tokens: Vec::new(),
+                        omitted: true,
+                    });
                 } else {
                     if n_params > 0 {
                         debug_assert!(input.current().is_punct(","));
                         input.next();
                     }
-                    let arg = self.read_arg(input, true, token.span)?;
-                    args.map.insert("__VA_ARGS__".into(), arg);
-                }
+                    args.va_arg = Some(VariadicArg {
+                        name: va_param,
+                        tokens: self.read_arg(input, true, token.span)?,
+                        omitted: false,
+                    });
+                };
             } else if !input.current().is_punct(")") {
                 return Err(self.source_map.error(
                     input.current().span,
@@ -854,7 +881,7 @@ where
         name: SmolStr,
         body: Vec<PreToken>,
         params: Option<Rc<[SmolStr]>>,
-        is_variadic: bool,
+        va_param: Option<SmolStr>,
         span: SourceSpan,
     ) -> Result<()> {
         use std::collections::hash_map::Entry;
@@ -864,7 +891,7 @@ where
                 entry.insert(Macro {
                     body,
                     params,
-                    is_variadic,
+                    va_param,
                     handler: None,
                 });
                 false
@@ -874,7 +901,7 @@ where
                 let old_macro = entry.get();
 
                 if old_macro.handler.is_some()
-                    || old_macro.is_variadic != is_variadic
+                    || old_macro.va_param != va_param
                     || old_macro.body.len() != body.len()
                     || old_macro.params != params
                 {
@@ -895,7 +922,7 @@ where
                     entry.insert(Macro {
                         body,
                         params,
-                        is_variadic,
+                        va_param,
                         handler: None,
                     });
                 }
@@ -1195,7 +1222,7 @@ where
     /// Process a "#define" directive.
     fn process_define(&mut self, span: SourceSpan) -> Result<()> {
         let (name, token) = self.process_macro(span, "define")?;
-        let mut is_variadic = false;
+        let mut va_param = None;
 
         let params = if self
             .input
@@ -1210,7 +1237,7 @@ where
                 }
 
                 if self.input.current().is_punct("...") {
-                    is_variadic = true;
+                    va_param = Some("__VA_ARGS__".into());
                     self.input.next();
                     break;
                 }
@@ -1218,8 +1245,15 @@ where
                 let Some(ident) = self.input.current().as_ident() else {
                     return Err(self.error_current("expected an identifier"));
                 };
-                params.push(ident);
                 self.input.next();
+
+                if self.input.current().is_punct("...") {
+                    va_param = Some(ident);
+                    self.input.next();
+                    break;
+                }
+
+                params.push(ident);
             }
 
             if !self.input.current().is_punct(")") {
@@ -1232,13 +1266,7 @@ where
         };
 
         let tokens = self.line();
-        self.define_macro(
-            name,
-            tokens,
-            params.map(Into::into),
-            is_variadic,
-            token.span,
-        )?;
+        self.define_macro(name, tokens, params.map(Into::into), va_param, token.span)?;
         Ok(())
     }
 

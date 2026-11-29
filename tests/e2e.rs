@@ -1836,6 +1836,25 @@ fn test_macro() {
     f.line("#define M35(x, y) (1, ##x y)");
     f.assert(3, "M35(, 3)");
 
+    f.line("#define M36(args...) 3");
+    f.assert(3, "M36()");
+
+    f.line("#define M37(args...) args");
+    f.assert(2, "M37() 2");
+    f.assert(5, "M37(5)");
+
+    f.line("#define M38(args...) add2(args)");
+    f.assert(8, "M38(2, 6)");
+
+    f.line("#define M39(args...) add6(1, 2, args, 6)");
+    f.assert(21, "M39(3, 4, 5)");
+
+    f.line("#define M40(x, args...) add6(1, 2, x, args, 6)");
+    f.assert(21, "M40(3, 4, 5)");
+
+    f.line("#define M41(x, args...) x");
+    f.assert(5, "M41(5)");
+
     f.finish();
     f.run("macro");
 }
