@@ -2959,6 +2959,7 @@ impl<'a> Parser<'a> {
     ///   | "(" <expr> ")"
     ///   | "sizeof" ("(" <typename> ")" | <unary>)
     ///   | "_Alignof" ("(" <typename> ")" | <unary>)
+    ///   | "__builtin_types_compatible_p" "(" <typename> "," <typename> ")"
     ///   | "__builtin_reg_class" "(" <typename> ")"
     ///   | <ident>
     ///   | <str>
@@ -3045,6 +3046,20 @@ impl<'a> Parser<'a> {
             self.infer_type(&mut operand)?;
             let size = self.types.align(operand.expect_ty());
             return Ok(Node::num(size, Type::ULONG, span));
+        }
+
+        if !self.preprocess
+            && let Some(ident) = self.current().as_ident()
+            && ident == "__builtin_types_compatible_p"
+        {
+            self.advance();
+            self.skip_punct("(")?;
+            let lhs = self.parse_typename()?;
+            self.skip_punct(",")?;
+            let rhs = self.parse_typename()?;
+            self.skip_punct(")")?;
+            let compat = u64::from(self.types.same_type(lhs, rhs, false));
+            return Ok(Node::num(compat, Type::INT, span));
         }
 
         if !self.preprocess
@@ -3207,7 +3222,7 @@ impl<'a> Parser<'a> {
                 match ident {
                     OrdinaryIdent::Typedef(ty) => {
                         // Duplicate typedef with same type is allowed
-                        if !self.types.same_type(ty, declarator.ty) {
+                        if !self.types.same_type(ty, declarator.ty, true) {
                             return Err(self.error(declarator.span, "conflicting types"));
                         }
                     },
@@ -3530,7 +3545,7 @@ impl<'a> Parser<'a> {
             return Ok(self.create_function(name, ty, noreturn));
         };
 
-        if !self.types.same_type(self.functions[func_id].ty, ty) {
+        if !self.types.same_type(self.functions[func_id].ty, ty, true) {
             return Err(self.error(span, "conflicting types"));
         }
         self.functions[func_id].noreturn |= noreturn;

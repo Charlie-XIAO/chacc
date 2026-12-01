@@ -587,7 +587,10 @@ impl TypeStore {
     /// - Struct and union types are compared based on identity. In particular,
     ///   two distinctly stored struct/union are treated as different types even
     ///   if their members are all the same.
-    pub fn same_type(&self, this: Type, other: Type) -> bool {
+    ///
+    /// If `exact_array_len` is `true`, array types must have the same length to
+    /// be considered the same. Otherwise, only the base types are compared.
+    pub fn same_type(&self, this: Type, other: Type, exact_array_len: bool) -> bool {
         if this == other {
             return true;
         }
@@ -597,19 +600,26 @@ impl TypeStore {
         };
 
         match (&this.kind, &other.kind) {
-            (TypeDataKind::Ptr(left), TypeDataKind::Ptr(right)) => self.same_type(*left, *right),
+            (TypeDataKind::Ptr(left), TypeDataKind::Ptr(right)) => {
+                self.same_type(*left, *right, exact_array_len)
+            },
             (TypeDataKind::Array(left), TypeDataKind::Array(right)) => {
-                left.len == right.len && self.same_type(left.base, right.base)
+                let len_matches = match (left.len, right.len) {
+                    (Some(a), Some(b)) => a == b,
+                    (None, None) => true,
+                    _ => !exact_array_len,
+                };
+                len_matches && self.same_type(left.base, right.base, exact_array_len)
             },
             (TypeDataKind::Func(left), TypeDataKind::Func(right)) => {
-                self.same_type(left.return_ty, right.return_ty)
+                self.same_type(left.return_ty, right.return_ty, exact_array_len)
                     && left.is_variadic == right.is_variadic
                     && left.params.len() == right.params.len()
                     && left
                         .params
                         .iter()
                         .zip(right.params.iter())
-                        .all(|(this, other)| self.same_type(*this, *other))
+                        .all(|(this, other)| self.same_type(*this, *other, exact_array_len))
             },
             _ => false,
         }
@@ -623,13 +633,13 @@ impl TypeStore {
     /// - An incomplete array type and a complete array type with the same base,
     ///   where the complete one will be returned.
     pub fn merge(&self, this: Type, other: Type) -> Option<Type> {
-        if self.same_type(this, other) {
+        if self.same_type(this, other, true) {
             return Some(this);
         }
 
         let this_array = self.as_array(this)?;
         let other_array = self.as_array(other)?;
-        if !self.same_type(this_array.base, other_array.base) {
+        if !self.same_type(this_array.base, other_array.base, true) {
             return None;
         }
 

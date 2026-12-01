@@ -379,6 +379,59 @@ fn test_bitfield() {
 
 #[rustfmt::skip]
 #[test]
+fn test_builtin() {
+    let mut f = Fixture::new();
+    f.main();
+
+    f.assert(1, "__builtin_types_compatible_p(int, int)");
+    f.assert(1, "__builtin_types_compatible_p(double, double)");
+    f.assert(0, "__builtin_types_compatible_p(int, long)");
+    f.assert(0, "__builtin_types_compatible_p(long, float)");
+    f.assert(1, "__builtin_types_compatible_p(int *, int *)");
+    f.assert(0, "__builtin_types_compatible_p(short *, int *)");
+    f.assert(0, "__builtin_types_compatible_p(int **, int *)");
+    f.assert(1, "__builtin_types_compatible_p(const int, int)");
+    f.assert(0, "__builtin_types_compatible_p(unsigned, int)");
+    f.assert(1, "__builtin_types_compatible_p(signed, int)");
+    f.assert(0, "__builtin_types_compatible_p(struct {int a;}, struct {int a;})");
+
+    f.assert(1, "__builtin_types_compatible_p(int (*)(void), int (*)(void))");
+    f.assert(1, "__builtin_types_compatible_p(void (*)(int), void (*)(int))");
+    f.assert(1, "__builtin_types_compatible_p(void (*)(int, double), void (*)(int, double))");
+    f.assert(1, "__builtin_types_compatible_p(int (*)(float, double), int (*)(float, double))");
+    f.assert(0, "__builtin_types_compatible_p(int (*)(float, double), int)");
+    f.assert(0, "__builtin_types_compatible_p(int (*)(float, double), int (*)(float))");
+    f.assert(0, "__builtin_types_compatible_p(int (*)(float, double), int (*)(float, double, int))");
+    f.assert(1, "__builtin_types_compatible_p(double (*)(...), double (*)(...))");
+    f.assert(0, "__builtin_types_compatible_p(double (*)(...), double (*)(void))");
+
+    f.assert(1, "({ typedef struct {int a;} T; __builtin_types_compatible_p(T, T); })");
+    f.assert(1, "({ typedef struct {int a;} T; __builtin_types_compatible_p(T, const T); })");
+
+    f.assert(1, "({ struct {int a; int b;} x; __builtin_types_compatible_p(typeof(x.a), typeof(x.b)); })");
+
+    f.assert(1, "__builtin_types_compatible_p(int[5], int[5])");
+    f.assert(0, "__builtin_types_compatible_p(int[5], int[6])");
+    f.assert(1, "__builtin_types_compatible_p(int[], int[5])");
+    f.assert(1, "__builtin_types_compatible_p(int[], int[])");
+    f.assert(0, "__builtin_types_compatible_p(int[5], int *)");
+    f.assert(1, "__builtin_types_compatible_p(int[][3], int[2][3])");
+    f.assert(0, "__builtin_types_compatible_p(int[][3], int[2][4])");
+    f.assert(1, "__builtin_types_compatible_p(int (*)[5], int (*)[])");
+    f.assert(0, "__builtin_types_compatible_p(int (*)[5], int (*)[6])");
+    f.assert(1, "__builtin_types_compatible_p(void (*)(int (*)[5]), void (*)(int (*)[]))");
+    f.assert(1, "__builtin_types_compatible_p(int (*)(int[]), int (*)(int *))");
+    f.assert(1, "__builtin_types_compatible_p(void, void)");
+    f.assert(1, "__builtin_types_compatible_p(_Bool, _Bool)");
+    f.assert(0, "__builtin_types_compatible_p(_Bool, int)");
+    f.assert(12, "sizeof(int[__builtin_types_compatible_p(int, int) + 2])");
+
+    f.finish();
+    f.run("builtin");
+}
+
+#[rustfmt::skip]
+#[test]
 fn test_cast() {
     let mut f = Fixture::new();
     f.main();
