@@ -1,5 +1,8 @@
-set windows-shell := ["powershell"]
+[unix]
 set shell := ["bash", "-cu"]
+
+[windows]
+set shell := ["powershell", "-NoLogo", "-Command"]
 
 alias b := build
 alias f := fmt
