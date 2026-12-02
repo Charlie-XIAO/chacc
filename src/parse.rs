@@ -2954,11 +2954,89 @@ impl<'a> Parser<'a> {
     }
 
     /// ```bnf
+    /// <generic-selection> ::=
+    ///   "(" <assign> "," <generic-assoc> ("," <generic-assoc>)* ")"
+    /// <generic-assoc> ::= (<typename> | "default") ":" <assign>
+    /// ```
+    fn parse_generic_selection(&mut self, span: SourceSpan) -> Result<Node> {
+        self.skip_punct("(")?;
+
+        let mut ctrl = self.parse_assign()?;
+        self.infer_type(&mut ctrl)?;
+
+        let mut ctrl_ty = ctrl.expect_ty();
+        if self.types.is_func(ctrl_ty) {
+            ctrl_ty = self.types.ptr(ctrl_ty);
+        } else if let Some(array) = self.types.as_array(ctrl_ty) {
+            ctrl_ty = self.types.ptr(array.base);
+        }
+
+        let mut seen_types = Vec::new();
+        let mut matched = None;
+        let mut default = None;
+
+        loop {
+            self.skip_punct(",")?;
+
+            let assoc_span = self.current().span;
+            if self.current().is_keyword(Keyword::Default) {
+                self.advance();
+                self.skip_punct(":")?;
+                let mut expr = self.parse_assign()?;
+                self.infer_type(&mut expr)?;
+
+                if default.is_some() {
+                    return Err(self.error(assoc_span, "duplicate 'default' generic association"));
+                }
+                default = Some(expr);
+            } else {
+                let ty = self.parse_typename()?;
+                if self.types.is_func(ty) {
+                    return Err(self.error(assoc_span, "'_Generic' association has function type"));
+                }
+                if self.types.is_incomplete(ty) {
+                    return Err(
+                        self.error(assoc_span, "'_Generic' association has incomplete type")
+                    );
+                }
+                if seen_types
+                    .iter()
+                    .any(|&prev| self.types.same_type(prev, ty, false))
+                {
+                    return Err(self.error(assoc_span, "'_Generic' specifies two compatible types"));
+                }
+                seen_types.push(ty);
+
+                self.skip_punct(":")?;
+                let mut expr = self.parse_assign()?;
+                self.infer_type(&mut expr)?;
+
+                if self.types.same_type(ctrl_ty, ty, false) {
+                    matched = Some(expr);
+                }
+            }
+
+            if self.current().is_punct(")") {
+                self.advance();
+                break;
+            }
+        }
+
+        matched.or(default).ok_or_else(|| {
+            self.error(
+                span,
+                "controlling expression type not compatible with any generic association type",
+            )
+        })
+    }
+
+    /// ```bnf
     /// <primary> ::=
     ///   "(" "{" <compound-stmt> ")"
     ///   | "(" <expr> ")"
     ///   | "sizeof" ("(" <typename> ")" | <unary>)
     ///   | "_Alignof" ("(" <typename> ")" | <unary>)
+    ///   | "_Generic" <generic-selection>
     ///   | "__builtin_types_compatible_p" "(" <typename> "," <typename> ")"
     ///   | "__builtin_reg_class" "(" <typename> ")"
     ///   | <ident>
@@ -3046,6 +3124,11 @@ impl<'a> Parser<'a> {
             self.infer_type(&mut operand)?;
             let size = self.types.align(operand.expect_ty());
             return Ok(Node::num(size, Type::ULONG, span));
+        }
+
+        if !self.preprocess && self.current().is_keyword(Keyword::Generic) {
+            self.advance();
+            return self.parse_generic_selection(span);
         }
 
         if !self.preprocess

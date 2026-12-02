@@ -61,6 +61,8 @@ pub enum Keyword {
     #[strum(serialize = "_Alignas")]
     Alignas,
     Typeof,
+    #[strum(serialize = "_Generic")]
+    Generic,
 }
 
 /// A decoded escape sequence.

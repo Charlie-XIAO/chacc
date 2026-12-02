@@ -1104,6 +1104,34 @@ fn test_function() {
 
 #[rustfmt::skip]
 #[test]
+fn test_generic() {
+    let mut f = Fixture::new();
+    f.line("static int generic_fn(void) { return 0; }");
+    f.main();
+
+    f.assert(1, "_Generic(100.0, double: 1, int *: 2, int: 3, float: 4)");
+    f.assert(2, "_Generic((int *)0, double: 1, int *: 2, int: 3, float: 4)");
+    f.assert(2, "_Generic((int[3]){}, double: 1, int *: 2, int: 3, float: 4)");
+    f.assert(3, "_Generic(100, double: 1, int *: 2, int: 3, float: 4)");
+    f.assert(4, "_Generic(100.0f, double: 1, int *: 2, int: 3, float: 4)");
+
+    f.assert(1, "_Generic(1, default: 0, int: 1)");
+    f.assert(1, "_Generic(1, int: 1, default: 0)");
+    f.assert(9, "_Generic(1.0, int: 1, default: 9)");
+    f.assert(9, "_Generic((void)0, int: 1, default: 9)");
+    f.assert(1, "_Generic((char)1, char: 1, int: 2)");
+    f.assert(1, "_Generic(\"foo\", char *: 1, default: 2)");
+    f.assert(1, "_Generic(generic_fn, int (*)(void): 1, default: 2)");
+    f.assert(5, "({ int x=0; _Generic(x++, int: x, double: (x=99)) = 5; x; })");
+    f.assert(12, "({ int a[3]; sizeof(_Generic(1, int: a, default: 0)); })");
+    f.assert(12, "sizeof(int[_Generic(1, int: 3, default: 5)])");
+
+    f.finish();
+    f.run("generic");
+}
+
+#[rustfmt::skip]
+#[test]
 fn test_initializer() {
     let mut f = Fixture::new();
     f.line("char g3 = 3;");
