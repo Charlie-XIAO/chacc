@@ -323,8 +323,10 @@ impl TypeStore {
                 params: params.into(),
                 is_variadic,
             }),
-            0, // Not applicable
-            0, // Not applicable
+            // GNU allows sizeof function type to be evaluated to 1:
+            // https://www.gnu.org/software/c-intro-and-ref/manual/html_node/Type-Size.html
+            1,
+            1,
         )
     }
 

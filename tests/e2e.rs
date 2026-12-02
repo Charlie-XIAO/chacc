@@ -2086,6 +2086,8 @@ fn test_sizeof() {
     f.assert(4, "sizeof(1.f/2)");
     f.assert(8, "sizeof(1.0/2)");
 
+    f.assert(1, "sizeof(main)");
+
     f.finish();
     f.run("sizeof");
 }
