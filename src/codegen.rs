@@ -1142,12 +1142,16 @@ impl<'a> Codegen<'a> {
                 then_expr,
                 else_expr,
             } => {
-                let ty = cond.expect_ty();
+                let cond_ty = cond.expect_ty();
                 let label = self.take_label();
                 self.gen_expr(cond)?;
-                self.cmp_zero(ty)?;
-                self.jump_if_zero(ty, &format!(".L.else.{label}"))?;
-                self.gen_expr(then_expr)?;
+                self.cmp_zero(cond_ty)?;
+                self.jump_if_zero(cond_ty, &format!(".L.else.{label}"))?;
+                if let Some(then_expr) = then_expr {
+                    self.gen_expr(then_expr)?;
+                } else if cond_ty != ty {
+                    self.gen_cast(cond_ty, ty)?;
+                }
                 writeln!(self.out, "  jmp .L.end.{label}")?;
                 writeln!(self.out, ".L.else.{label}:")?;
                 self.gen_expr(else_expr)?;

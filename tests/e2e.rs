@@ -202,6 +202,9 @@ fn test_alignof() {
 #[test]
 fn test_arith() {
     let mut f = Fixture::new();
+    f.line("static char *g_elvis_str = \"foo\" ?: \"bar\";");
+    f.line("static char *g_elvis_null = 0 ?: \"bar\";");
+    f.line("static int g_elvis_int = 3 ?: 5;");
     f.main();
 
     f.assert(0, "0");
@@ -330,6 +333,23 @@ fn test_arith() {
     f.assert(15, "(char *)0xffffffffffffffff - (char *)0xfffffffffffffff0");
     f.assert(-15, "(char *)0xfffffffffffffff0 - (char *)0xffffffffffffffff");
     f.assert(1, "(void *)0xffffffffffffffff > (void *)0");
+
+    f.assert(3, "3?:5");
+    f.assert(5, "0?:5");
+    f.assert(4, "({ int i = 3; ++i?:10; })");
+    f.assert(71, "({ int i = 0; int r = i++ ?: 7; r * 10 + i; })");
+    f.assert(12, "({ int i = 1; int r = i++ ?: 7; r * 10 + i; })");
+    f.assert(1, "(3 ?: 5.0) == 3.0");
+    f.assert(1, "(0 ?: 5.0) == 5.0");
+    f.assert(1, "(0.0 ?: 5) == 5.0");
+    f.assert(1, "(1.5 ?: 5) == 1.5");
+    f.assert(0, "strcmp(\"foo\" ?: \"bar\", \"foo\")");
+    f.assert(0, "strcmp(0 ?: \"bar\", \"bar\")");
+    f.assert(0, "strcmp(g_elvis_str, \"foo\")");
+    f.assert(0, "strcmp(g_elvis_null, \"bar\")");
+    f.assert(3, "g_elvis_int");
+    f.assert(3, "({ enum { E = 3 ?: 5 }; E; })");
+    f.assert(16, "sizeof(int[0 ?: 4])");
 
     f.finish();
     f.run("arith");

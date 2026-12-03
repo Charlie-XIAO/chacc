@@ -208,7 +208,7 @@ pub enum NodeKind {
     /// A conditional operator "?".
     Conditional {
         cond: Box<Node>,
-        then_expr: Box<Node>,
+        then_expr: Option<Box<Node>>,
         else_expr: Box<Node>,
     },
     /// A struct member.
@@ -398,7 +398,7 @@ impl Node {
     /// Construct a conditional node.
     pub fn conditional(
         cond: impl Into<Box<Node>>,
-        then_expr: impl Into<Box<Node>>,
+        then_expr: Option<Node>,
         else_expr: impl Into<Box<Node>>,
         span: SourceSpan,
     ) -> Self {
@@ -407,7 +407,7 @@ impl Node {
             ty: None,
             kind: NodeKind::Conditional {
                 cond: cond.into(),
-                then_expr: then_expr.into(),
+                then_expr: then_expr.map(Box::new),
                 else_expr: else_expr.into(),
             },
         }

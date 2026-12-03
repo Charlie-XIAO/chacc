@@ -57,6 +57,21 @@ enum GlobalInitValue {
     Reloc(SmolStr, i64),
 }
 
+impl GlobalInitValue {
+    /// Cast this value to the target constant type.
+    ///
+    /// Relocations are emitted as `.quad` pointer-sized entries, so they can
+    /// only be converted to 64-bit integer or pointer types.
+    fn cast(self, ty: ConstType) -> Option<Self> {
+        match self {
+            Self::Num(val) => Some(Self::Num(val.cast(ty))),
+            Self::Reloc(..) => {
+                matches!(ty, ConstType::LONG | ConstType::ULONG | ConstType::Ptr).then_some(self)
+            },
+        }
+    }
+}
+
 /// The specific initializer form carried by [`Initializer`].
 enum InitializerKind {
     /// The initialization expression for non-aggregate types.
@@ -2516,7 +2531,7 @@ impl<'a> Parser<'a> {
     }
 
     /// ```bnf
-    /// <conditional> ::= <or> ("?" <expr> ":" <conditional>)?
+    /// <conditional> ::= <or> ("?" <expr>? ":" <conditional>)?
     /// ```
     fn parse_conditional(&mut self) -> Result<Node> {
         let node = self.parse_or()?;
@@ -2527,7 +2542,11 @@ impl<'a> Parser<'a> {
 
         let span = self.current().span;
         self.advance();
-        let then_expr = self.parse_expr()?;
+        let then_expr = if !self.preprocess && self.current().is_punct(":") {
+            None
+        } else {
+            Some(self.parse_expr()?)
+        };
         self.skip_punct(":")?;
         let else_expr = self.parse_conditional()?;
 
@@ -3954,28 +3973,29 @@ impl<'a> Parser<'a> {
         };
 
         match init.kind {
-            InitializerKind::Expr(mut rhs) => match self.eval_global_init(&mut rhs)? {
-                GlobalInitValue::Num(val) => {
-                    let Some(const_ty) = self.types.to_const(init.ty) else {
-                        return Err(self.error(rhs.span, "not a compile-time constant"));
-                    };
-                    let size = self.types.size(init.ty);
-                    clear_overlapping_relocations(size as _);
-                    write(bytes, offset, val.cast(const_ty).bits(), size)
-                },
-                GlobalInitValue::Reloc(label, addend) => {
-                    if self.types.size(init.ty) != 8 {
-                        // Global relocations are emitted as ".quad" so they
-                        // must occpy one pointer-sized slot
-                        return Err(self.error(rhs.span, "invalid initializer"));
-                    }
-                    clear_overlapping_relocations(8);
-                    relocations.push(Relocation {
-                        offset,
-                        label,
-                        addend,
-                    });
-                },
+            InitializerKind::Expr(mut rhs) => {
+                let Some(const_ty) = self.types.to_const(init.ty) else {
+                    return Err(self.error(rhs.span, "not a compile-time constant"));
+                };
+                let val = self
+                    .eval_global_init(&mut rhs)?
+                    .cast(const_ty)
+                    .ok_or_else(|| self.error(rhs.span, "invalid initializer"))?;
+                match val {
+                    GlobalInitValue::Num(val) => {
+                        let size = self.types.size(init.ty);
+                        clear_overlapping_relocations(size as _);
+                        write(bytes, offset, val.bits(), size)
+                    },
+                    GlobalInitValue::Reloc(label, addend) => {
+                        clear_overlapping_relocations(8);
+                        relocations.push(Relocation {
+                            offset,
+                            label,
+                            addend,
+                        });
+                    },
+                }
             },
             InitializerKind::Aggregate(children) => {
                 if let Some(array) = self.types.as_array(init.ty) {
@@ -4249,16 +4269,36 @@ impl<'a> Parser<'a> {
                 else_expr,
             } => {
                 self.infer_type(cond)?;
-                self.infer_type(then_expr)?;
                 self.infer_type(else_expr)?;
 
-                let then_ty = then_expr.expect_ty();
                 let else_ty = else_expr.expect_ty();
 
-                if then_ty == Type::Void || else_ty == Type::Void {
-                    Type::Void
+                if let Some(then_expr) = then_expr {
+                    self.infer_type(then_expr)?;
+                    let then_ty = then_expr.expect_ty();
+
+                    if then_ty == Type::Void || else_ty == Type::Void {
+                        Type::Void
+                    } else {
+                        self.apply_usual_arith_conv(then_expr, else_expr)?
+                    }
                 } else {
-                    self.apply_usual_arith_conv(then_expr, else_expr)?
+                    let cond_ty = cond.expect_ty();
+                    let is_scalar = cond_ty.is_arith()
+                        || self.types.is_ptr(cond_ty)
+                        || self.types.as_array(cond_ty).is_some()
+                        || self.types.is_func(cond_ty);
+                    if !is_scalar {
+                        return Err(self.error(cond.span, "invalid condition type"));
+                    }
+
+                    if else_ty == Type::Void {
+                        Type::Void
+                    } else {
+                        let ty = self.types.coerce(cond_ty, else_ty);
+                        self.apply_cast(else_expr, ty)?;
+                        ty
+                    }
                 }
             },
             NodeKind::Member { parent, member } => {
@@ -4391,7 +4431,9 @@ impl<'a> Parser<'a> {
                 else_expr,
             } => {
                 self.collect_labels(cond, labels)?;
-                self.collect_labels(then_expr, labels)?;
+                if let Some(then_expr) = then_expr {
+                    self.collect_labels(then_expr, labels)?;
+                }
                 self.collect_labels(else_expr, labels)?;
             },
             NodeKind::StmtExpr(body) => {
@@ -4506,7 +4548,9 @@ impl<'a> Parser<'a> {
                 else_expr,
             } => {
                 self.resolve_gotos(cond, labels)?;
-                self.resolve_gotos(then_expr, labels)?;
+                if let Some(then_expr) = then_expr {
+                    self.resolve_gotos(then_expr, labels)?;
+                }
                 self.resolve_gotos(else_expr, labels)?;
             },
             NodeKind::StmtExpr(body) => {
@@ -4566,8 +4610,12 @@ impl<'a> Parser<'a> {
                 then_expr,
                 else_expr,
             } => {
-                if self.eval(cond)?.into() {
-                    self.eval(then_expr)?
+                let cond_val = self.eval(cond)?;
+                if bool::from(cond_val) {
+                    match then_expr {
+                        Some(then_expr) => self.eval(then_expr)?,
+                        None => cond_val.cast(ty),
+                    }
                 } else {
                     self.eval(else_expr)?
                 }
@@ -4638,24 +4686,28 @@ impl<'a> Parser<'a> {
                 cond,
                 then_expr,
                 else_expr,
-            } => {
-                if self.eval(cond)?.into() {
-                    self.eval_global_init(then_expr)?
-                } else {
-                    self.eval_global_init(else_expr)?
-                }
-            },
-            NodeKind::Comma { rhs, .. } => self.eval_global_init(rhs)?,
-            NodeKind::Cast(expr) => match self.eval_global_init(expr)? {
-                GlobalInitValue::Num(val) => GlobalInitValue::Num(val.cast(const_ty)),
-                GlobalInitValue::Reloc(label, addend) => {
-                    if matches!(ty, Type::LONG | Type::ULONG) || self.types.is_ptr(ty) {
-                        GlobalInitValue::Reloc(label, addend)
+            } => match then_expr {
+                Some(then_expr) => {
+                    if self.eval(cond)?.into() {
+                        self.eval_global_init(then_expr)?
                     } else {
-                        return Err(self.error(node.span, "invalid initializer"));
+                        self.eval_global_init(else_expr)?
                     }
                 },
+                None => match self.eval_global_init(cond)? {
+                    GlobalInitValue::Num(val) if !bool::from(val) => {
+                        self.eval_global_init(else_expr)?
+                    },
+                    val => val
+                        .cast(const_ty)
+                        .ok_or_else(|| self.error(node.span, "invalid initializer"))?,
+                },
             },
+            NodeKind::Comma { rhs, .. } => self.eval_global_init(rhs)?,
+            NodeKind::Cast(expr) => self
+                .eval_global_init(expr)?
+                .cast(const_ty)
+                .ok_or_else(|| self.error(node.span, "invalid initializer"))?,
             NodeKind::Addr(expr) => self.eval_global_addr(expr)?,
             _ => GlobalInitValue::Num(self.eval(node)?),
         })
